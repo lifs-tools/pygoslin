@@ -29,22 +29,119 @@ ext {
     ]
 }
 
-grammars.each {
-    def grammar = [it]
-    println "Checking '$it' with Antlr"
-    def taskName = "antlr-${it}"
-    def outputDir = "${project.buildDir}/generated-src/antlr/${it}" as File
-    def sourceDirectorySet = getObjects().sourceDirectorySet(it,it)
-    sourceDirectorySet.srcDir(".")
-    sourceDirectorySet.include(it)
-    outputDir.mkdirs()
-    tasks.create(name: taskName, type: AntlrTask) {
-        source = sourceDirectorySet
-        outputDirectory = outputDir
+// one task per grammar, run by `check` (and so by `build`): ANTLR fails the task on a grammar error
+grammars.each { grammar ->
+    if (!file(grammar).isFile()) {
+        throw new GradleException("Grammar '${grammar}' is listed in build.gradle but does not exist")
+    }
+    def grammarSource = objects.sourceDirectorySet(grammar, grammar)
+    grammarSource.srcDir(".")
+    grammarSource.include(grammar)
+    def checkGrammar = tasks.register("antlr-${grammar}", AntlrTask) {
+        group = 'verification'
+        description = "Checks ${grammar} with ANTLR."
+        source = grammarSource
+        outputDirectory = layout.buildDirectory.dir("generated-src/antlr/${grammar}").get().asFile
         maxHeapSize = '1G'
         arguments = []
+        doFirst { logger.lifecycle("Checking '${grammar}' with ANTLR") }
     }
-    tasks.named('compileJava') { dependsOn(taskName) }
+    tasks.named('check') { dependsOn(checkGrammar) }
 }
 
+// railroad diagrams: one HTML page per grammar in docs/grammars/<Grammar>/<Grammar>.html,
+// published to GitHub Pages by the workflow; the pages are not committed (see .gitignore)
+configurations {
+    // separate configurations, as both tools ship the same launcher class
+    ebnfConvert { canBeConsumed = false; transitive = false }
+    railroadGenerator { canBeConsumed = false; transitive = false }
+}
 
+dependencies {
+    // ebnf-convert converts the grammars to W3C EBNF, rr draws the diagrams, see https://www.bottlecaps.de
+    ebnfConvert "de.bottlecaps.ebnf-convert:ebnf-convert-webapp:0.74@war"
+    railroadGenerator "de.bottlecaps.rr:rr-webapp:2.6@war"
+}
+
+// all grammars, including those that ANTLR does not check yet
+ext.railroadGrammars = grammars + ["Systematic.g4"]
+
+def railroadDiagrams = tasks.register("railroadDiagrams") {
+    group = "documentation"
+    description = "Generates the railroad diagrams of all grammars in docs/grammars."
+}
+
+// the pages follow the style of the implementation and user guide (Asciidoctor default style)
+def railroadCss = file("docs/railroad-diagrams.css")
+def railroadFonts = "https://fonts.googleapis.com/css?family=Open+Sans:300,300italic,400,400italic,600,600italic%7CNoto+Serif:400,400italic,700,700italic%7CDroid+Sans+Mono:400,700"
+// base color of the diagram boxes: a light tint of the guide's link color #2156a5
+def railroadColor = "#DCE6F4"
+
+railroadGrammars.each { grammar ->
+    def grammarName = grammar - ".g4"
+    def grammarFile = file(grammar)
+    def ebnfFile = layout.buildDirectory.file("railroad/${grammarName}.ebnf")
+    def htmlFile = layout.projectDirectory.file("docs/grammars/${grammarName}/${grammarName}.html")
+
+    // the diagrams keep the grammar's rules and alternatives as written: no inlining,
+    // factoring or recursion removal, neither in the conversion nor in the diagrams
+    def toEbnf = tasks.register("ebnf-${grammar}", JavaExec) {
+        description = "Converts ${grammar} to W3C EBNF."
+        classpath = configurations.ebnfConvert
+        mainClass = "de.bottlecaps.fatjar.Loader"
+        args "-noinline", "-r", "none", "-f", "none", grammarFile.absolutePath
+        inputs.file(grammarFile)
+        outputs.file(ebnfFile)
+        def ebnf = new ByteArrayOutputStream()
+        standardOutput = ebnf
+        doLast { ebnfFile.get().asFile.bytes = ebnf.toByteArray() }
+    }
+    def draw = tasks.register("railroad-${grammar}", JavaExec) {
+        description = "Draws the railroad diagrams of ${grammar}."
+        dependsOn toEbnf
+        classpath = configurations.railroadGenerator
+        mainClass = "de.bottlecaps.fatjar.Loader"
+        args "-html", "-noinline", "-nofactoring", "-keeprecursion", "-color:${railroadColor}",
+            "-out:${htmlFile.asFile.absolutePath}", ebnfFile.get().asFile.absolutePath
+        inputs.file(ebnfFile)
+        inputs.file(railroadCss)
+        outputs.file(htmlFile)
+        doFirst { htmlFile.asFile.parentFile.mkdirs() }
+        // restyle the page like the guide: stylesheet, rule names as section headings,
+        // a header with links to the guide and the grammar, and a footer with the tool versions
+        doLast {
+            def page = htmlFile.asFile
+            def html = page.getText("UTF-8")
+            def rrVersion = (html =~ /Railroad Diagram Generator ([0-9.]+)/).with { it.find() ? it.group(1) : "?" }
+            def convertVersion = (ebnfFile.get().asFile.readLines("UTF-8")[0] =~ / v([0-9.]+) /).with { it.find() ? it.group(1) : "?" }
+            def source = "https://github.com/lifs-tools/goslin/blob/master/${grammar}"
+            def head = """<title>${grammarName} grammar: railroad diagrams</title>
+      <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      <link rel="stylesheet" href="${railroadFonts}">
+      <style>
+${railroadCss.getText("UTF-8")}      </style>"""
+            def header = """
+      <div id="header">
+         <h1>${grammarName} grammar</h1>
+         <div class="details">Railroad diagrams of the rules in <a href="${source}">${grammar}</a>.
+            Back to the <a href="../../README.html">Goslin implementation and user guide</a>.</div>
+      </div>
+      <div id="content">"""
+            def footer = """      </div>
+      <div id="footer">
+         <div id="footer-text">Generated from <a href="${source}">${grammar}</a> with
+            <a href="https://github.com/GuntherRademacher/ebnf-convert">ebnf-convert</a> ${convertVersion} and
+            <a href="https://github.com/GuntherRademacher/rr">RR</a> ${rrVersion}.</div>
+      </div>
+"""
+            def quote = { String text -> java.util.regex.Matcher.quoteReplacement(text) }
+            html = html.replaceFirst(/(?s)<style type="text\/css">.*?<\/style>/, quote(head))
+            html = html.replaceAll(/<p style="font-size: 14px; font-weight:bold"><a name="([^"]+)">[^<]*<\/a><\/p>/,
+                '<h2 id="$1"><a href="#$1">$1</a></h2>')
+            html = html.replaceFirst(/<body>/, quote("<body>" + header))
+            html = html.replaceFirst(/<\/body>/, quote(footer + "   </body>"))
+            page.write(html, "UTF-8")
+        }
+    }
+    railroadDiagrams.configure { dependsOn draw }
+}
