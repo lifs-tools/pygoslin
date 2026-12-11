@@ -10,7 +10,7 @@ sp_digit_2a                 : [0-9] sp_digit_2a | ':' sp_colon_2;
 sp_colon_2                  : [0-9] sp_digit_2b;
 sp_digit_2b                 : [0-9] sp_digit_2b | ';' semicolon | $;
 
-sp_chain_1_bracket                  : [0-9] sp_digit_1a_bracket | 'm' sp_digit_1a_count_bracket | 'd' sp_digit_1a_count_bracket | 't' sp_digit_1a_count_bracket;
+sp_chain_1_bracket                  : 'm' sp_digit_1a_count_bracket | 'd' sp_digit_1a_count_bracket | 't' sp_digit_1a_count_bracket;
 sp_digit_1a_count_bracket           : [0-9] sp_digit_1a_bracket;
 sp_digit_1a_bracket                 : [0-9] sp_digit_1a_bracket | ':' sp_colon_1_bracket;
 sp_colon_1_bracket                  : [0-9] sp_digit_1b_bracket;
