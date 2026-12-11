@@ -45,6 +45,101 @@ from pygoslin.domain.HeadGroup import HeadGroup
 from pygoslin.domain.LipidSpecies import LipidSpecies
 from pygoslin.domain.LipidAdduct import LipidAdduct
 
+# regular parser modules, imported as modules with underscore aliases so that
+# "from pygoslin.parser.Parser import *" does not leak their helper names
+from pygoslin.parser.RegularParser import Grammar as _grammar, EventHandlers as _handlers, TextScanner as _scanner
+
+
+
+class _NoHandler:
+    """Stand-in for parser_event_handler before/after a failed parse.
+    pygoslin code may read .content, so it exists and is None."""
+    content = None
+
+
+
+class RegularParser:
+    """
+    Parses lipid names with regular chain grammars (finite state machines) instead of
+    pygoslin's context-free grammars. First entry of LipidParser.parser_list.
+    Usage: parser = RegularParser(); result = parser.parse("PC 16:0/18:1;O")
+    Success: ParsedLipid (pygoslin's LipidAdduct on demand).
+    """
+    DIALECTS = _grammar.GRAMMAR_FILES
+
+    def __init__(self):
+        self.grammars = {}
+        self._load_grammars()
+        self.parser_event_handler = _NoHandler()
+
+    def _load_grammars(self):
+        for dialect, files in self.DIALECTS.items():
+            self.grammars[dialect] = {}
+            for category, file_name in files.items():
+                self.grammars[dialect][category] = _grammar.parse_grammar(file_name)
+
+    def parse(self, lipid_name, raise_error = True):
+        """Parses lipid_name. Success: ParsedLipid. Failure: LipidParsingException,
+        or None if raise_error=False (same contract as pygoslin's Parser.parse)."""
+        self.parser_event_handler = _NoHandler()
+        try:
+            lipid = self._parse(lipid_name)
+        except Exception:
+            lipid = None
+        if lipid is None and raise_error:
+            raise LipidParsingException(
+                f"Lipid '{lipid_name}' can not be parsed by the regular parser")
+        return lipid
+
+    def parse_text(self, text):
+        """Yields (start_position, lipid_input_name, lipid) for every lipid found in text."""
+        for start, length in _scanner.select_matches(_scanner.scan(text, self.grammars)):
+            name = text[start:start + length]
+            lipid = self.parse(name, raise_error = False)
+            if lipid is not None:
+                yield start, name, lipid
+
+    def _parse(self, lipid_string):
+        text = lipid_string.strip().replace("′", "'")
+        annotations = []
+
+        while True:
+            m = _grammar._ANNOTATION.search(text)
+            if not m:
+                break
+            annotations.append(m.group(0).strip())
+            text = text[:m.start()].rstrip()
+
+        headgroup, chain_part = _handlers.split_headgroup(text)
+        if headgroup is None:
+            return None
+
+        chain_type, handler_class = _handlers.route(headgroup)
+        if not handler_class:
+            return None
+
+        start_state = _handlers.get_start_state(chain_type, headgroup)
+        if not start_state:
+            return None
+
+        for dialect in self.grammars:
+            transitions, _ = self.grammars[dialect][chain_type]
+            try:
+                handler = handler_class(headgroup = headgroup, dialect = dialect)
+                _grammar.run_fsm(transitions, chain_part, handler, start_state)
+            except Exception:
+                continue
+            if handler.content is not None:
+                handler.content.dialect = dialect
+                handler.content.annotations = annotations
+                self.parser_event_handler = handler
+                return handler.content
+
+        return None
+
+
+
+
         
     
     
@@ -173,7 +268,7 @@ class HmdbParser(Parser):
         
 class LipidParser:
     def __init__(self):
-        self.parser_list = [ShorthandParser(), GoslinParser(), FattyAcidParser(), LipidMapsParser(), SwissLipidsParser(), HmdbParser(), LDAParser(), ClassLevelParser()]
+        self.parser_list = [RegularParser(), ShorthandParser(), GoslinParser(), FattyAcidParser(), LipidMapsParser(), SwissLipidsParser(), HmdbParser(), LDAParser(), ClassLevelParser()]
         self.parser_event_handler = None
         """
         self.trivial_names = {}
@@ -215,4 +310,3 @@ class LipidParser:
                 return lipid
             
         raise LipidException("Lipid not found")
-

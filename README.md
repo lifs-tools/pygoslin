@@ -65,6 +65,7 @@ python3 -m unittest pygoslin.tests.SwissLipidsTest
 python3 -m unittest pygoslin.tests.GoslinTest
 python3 -m unittest pygoslin.tests.LipidMapsTest
 python3 -m unittest pygoslin.tests.HmdbTest
+python3 -m unittest discover -s pygoslin/tests/regular/unit -t .
 
 ```
 
@@ -88,6 +89,7 @@ if lipid != None: print(lipid.get_lipid_string())
 
 Be aware, that this method is subsequencially using all available grammars until a lipid name can be described by the first grammar. Currently, three grammars are available, namely:
 ```
+Regular grammars (RegularParser, see below)
 Goslin
 GoslinFragment
 LipidMaps
@@ -164,9 +166,47 @@ try:
     print(lipid.get_lipid_string())
 except Exception as e:
     print(e)
+
+    
+    
+# using solely the regular parser
+from pygoslin.parser.Parser import RegularParser
+regular_parser = RegularParser()
+
+lipid_name = "Cer(d18:1/12:0)"
+try:
+    lipid = regular_parser.parse(lipid_name)
+    print(lipid.get_lipid_string())
+except Exception as e:
+    print(e)
 ```
 To be as generic as possible, no treatment of validation of the fragment is conducted within the GoslinFragmentParser.
 
+### Fast parsing of trivial lipid names (RegularParser)
+ 
+`LipidParser` first tries the `RegularParser`. It reads trivial lipid names (species, molecular species, sn-position and phosphate-position level) of glycerolipids, glycerophospholipids, sphingolipids and sterols with finite automata, which are built from the regular grammars in `data/goslin/RegularGrammars/`. It accepts Shorthand2020, Goslin and LIPID MAPS notation and always writes Shorthand2020. All other names are passed on to the parsers listed above, so nothing changes for the caller:
+ 
+```
+from pygoslin.parser.Parser import LipidParser
+lipid_parser = LipidParser()
+ 
+lipid = lipid_parser.parse("Cer(d18:1/16:0)")
+print(lipid.get_lipid_string())   # Cer 18:1;O2/16:0
+print(lipid.get_mass())           # computed on first request
+```
+ 
+For names it accepts, the regular parser returns a `ParsedLipid` object. It writes the name directly and forwards all other methods of `LipidAdduct` (e.g. mass, sum formula, names at other levels) to a `LipidAdduct`, which is built once, on first use.
+ 
+The regular parser can also find lipid names in free text:
+ 
+```
+from pygoslin.parser.Parser import RegularParser
+regular_parser = RegularParser()
+ 
+text = "Cells contained PC 16:0/18:1 and Cer(d18:1/16:0)."
+for start, name, lipid in regular_parser.parse_text(text):
+    print(start, name, lipid.get_lipid_string())
+```
 
 
 ### Supported lipids
